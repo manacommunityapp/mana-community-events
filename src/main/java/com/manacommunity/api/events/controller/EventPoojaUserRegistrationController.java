@@ -5,6 +5,7 @@ import com.manacommunity.api.events.dto.PoojaRegistrationSummaryResponse;
 import com.manacommunity.api.events.dto.PoojaRescheduleRequest;
 import com.manacommunity.api.events.entity.EventPoojaBookingParticipant;
 import com.manacommunity.api.events.entity.EventPoojaUserRegistration;
+import com.manacommunity.api.events.security.EventTenantSupport;
 import com.manacommunity.api.events.service.EventPoojaUserRegistrationService;
 import com.manacommunity.common.exception.ResourceNotFoundException;
 import jakarta.validation.Valid;
@@ -45,25 +46,23 @@ public class EventPoojaUserRegistrationController {
             @RequestHeader(value = "X-Community-Id", required = false) Long communityId,
             @RequestParam(value = "adminOverride", required = false, defaultValue = "false") boolean adminOverride,
             @RequestParam(value = "targetUserId", required = false) Long targetUserId) {
-        AppUser caller = loggedInUserService.resolve(principal);
-        if (communityId == null && principal != null && principal.getCommunityId() != null) {
-            communityId = principal.getCommunityId();
-        }
-        if (communityId == null && caller != null && caller.getCommunity() != null) {
-            communityId = caller.getCommunity().getId();
-        }
-        boolean isAdmin = caller != null && (
-                caller.hasRole("ADMIN") || caller.hasRole("SUPER_ADMIN") ||
+        AppUser caller = EventTenantSupport.requireUser(loggedInUserService.resolve(principal));
+        Long resolvedCommunityId = EventTenantSupport.resolveCommunityId(caller, communityId);
+        boolean isAdmin = caller.hasRole("ADMIN") || caller.hasRole("SUPER_ADMIN") ||
                 caller.hasRole("COMMUNITY_ADMIN") || caller.hasRole("EVENT_ADMIN") ||
                 caller.hasRole("ROLE_ADMIN") || caller.hasRole("ROLE_SUPER_ADMIN") ||
-                caller.hasRole("ROLE_COMMUNITY_ADMIN") || caller.hasRole("ROLE_EVENT_ADMIN"));
+                caller.hasRole("ROLE_COMMUNITY_ADMIN") || caller.hasRole("ROLE_EVENT_ADMIN");
         // #3: When admin registers on behalf of a member, resolve the target user
         AppUser effectiveUser = caller;
         if (adminOverride && isAdmin && targetUserId != null) {
             effectiveUser = userRepository.findById(targetUserId)
                     .orElseThrow(() -> new ResourceNotFoundException("AppUser", targetUserId));
+            Long targetComm = effectiveUser.getCommunity() != null ? effectiveUser.getCommunity().getId() : null;
+            if (!EventTenantSupport.isSuperAdmin(caller)) {
+                EventTenantSupport.verifySameCommunity(resolvedCommunityId, targetComm, "AppUser");
+            }
         }
-        EventPoojaUserRegistration created = service.createRegistration(registration, effectiveUser, communityId, adminOverride && isAdmin);
+        EventPoojaUserRegistration created = service.createRegistration(registration, effectiveUser, resolvedCommunityId, adminOverride && isAdmin);
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 
@@ -81,19 +80,18 @@ public class EventPoojaUserRegistrationController {
             @AuthenticationPrincipal UserPrincipal principal,
             @RequestHeader(value = "X-Community-Id", required = false) Long communityId) {
 
-        AppUser caller = loggedInUserService.resolve(principal);
-        if (communityId == null && principal != null && principal.getCommunityId() != null) {
-            communityId = principal.getCommunityId();
-        }
-        if (communityId == null && caller != null && caller.getCommunity() != null) {
-            communityId = caller.getCommunity().getId();
-        }
+        AppUser caller = EventTenantSupport.requireUser(loggedInUserService.resolve(principal));
+        Long resolvedCommunityId = EventTenantSupport.resolveCommunityId(caller, communityId);
 
         AppUser targetUser = userRepository.findById(req.getTargetUserId())
                 .orElseThrow(() -> new ResourceNotFoundException("AppUser", req.getTargetUserId()));
+        Long targetComm = targetUser.getCommunity() != null ? targetUser.getCommunity().getId() : null;
+        if (!EventTenantSupport.isSuperAdmin(caller)) {
+            EventTenantSupport.verifySameCommunity(resolvedCommunityId, targetComm, "AppUser");
+        }
 
         EventPoojaUserRegistration registration = req.toRegistration();
-        EventPoojaUserRegistration created = service.createRegistration(registration, targetUser, communityId, true);
+        EventPoojaUserRegistration created = service.createRegistration(registration, targetUser, resolvedCommunityId, true);
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 
@@ -109,20 +107,9 @@ public class EventPoojaUserRegistrationController {
             @RequestParam(value = "q", defaultValue = "") String query,
             @RequestParam(value = "communityId", required = false) Long communityId,
             @AuthenticationPrincipal UserPrincipal principal) {
-
-        if (communityId == null && principal != null && principal.getCommunityId() != null) {
-            communityId = principal.getCommunityId();
-        }
-        if (communityId == null) {
-            AppUser caller = loggedInUserService.resolve(principal);
-            if (caller != null && caller.getCommunity() != null) {
-                communityId = caller.getCommunity().getId();
-            }
-        }
-        if (communityId == null) {
-            return ResponseEntity.badRequest().build();
-        }
-        List<AppUser> users = userRepository.findByCommunityIdAndFullNameContainingIgnoreCase(communityId, query);
+        AppUser caller = EventTenantSupport.requireUser(loggedInUserService.resolve(principal));
+        Long resolvedCommunityId = EventTenantSupport.resolveCommunityId(caller, communityId);
+        List<AppUser> users = userRepository.findByCommunityIdAndFullNameContainingIgnoreCase(resolvedCommunityId, query);
         return ResponseEntity.ok(users);
     }
 
@@ -132,22 +119,16 @@ public class EventPoojaUserRegistrationController {
             @AuthenticationPrincipal UserPrincipal principal,
             @RequestHeader(value = "X-Community-Id", required = false) Long communityId,
             @RequestParam(value = "poojaSevaId", required = false) Long poojaSevaId) {
-        if (communityId == null && principal != null && principal.getCommunityId() != null) {
-            communityId = principal.getCommunityId();
-        }
-        AppUser user = loggedInUserService.resolve(principal);
-        if (communityId == null && user != null && user.getCommunity() != null) {
-            communityId = user.getCommunity().getId();
-        }
-        boolean isAdmin = user != null && (
-                user.hasRole("ADMIN") || user.hasRole("SUPER_ADMIN") ||
+        AppUser user = EventTenantSupport.requireUser(loggedInUserService.resolve(principal));
+        Long resolvedCommunityId = EventTenantSupport.resolveCommunityId(user, communityId);
+        boolean isAdmin = user.hasRole("ADMIN") || user.hasRole("SUPER_ADMIN") ||
                 user.hasRole("COMMUNITY_ADMIN") || user.hasRole("EVENT_ADMIN") ||
                 user.hasRole("ROLE_ADMIN") || user.hasRole("ROLE_SUPER_ADMIN") ||
-                user.hasRole("ROLE_COMMUNITY_ADMIN") || user.hasRole("ROLE_EVENT_ADMIN"));
-        if (!isAdmin && user != null) {
-            return ResponseEntity.ok(service.getMyRegistrations(user, communityId));
+                user.hasRole("ROLE_COMMUNITY_ADMIN") || user.hasRole("ROLE_EVENT_ADMIN");
+        if (!isAdmin) {
+            return ResponseEntity.ok(service.getMyRegistrations(user, resolvedCommunityId));
         }
-        return ResponseEntity.ok(service.getRegistrationsByCommunity(communityId, poojaSevaId));
+        return ResponseEntity.ok(service.getRegistrationsByCommunity(resolvedCommunityId, poojaSevaId));
     }
 
     /**
@@ -157,19 +138,14 @@ public class EventPoojaUserRegistrationController {
      * GET /api/events/pooja-registrations/summary
      */
     @GetMapping("/summary")
-    @PreAuthorize("isAuthenticated()")
+    @PreAuthorize("hasAnyRole('ADMIN','COMMUNITY_ADMIN','EVENT_ADMIN','SUPER_ADMIN')")
     public ResponseEntity<List<PoojaRegistrationSummaryResponse>> getRegistrationSummaries(
             @AuthenticationPrincipal UserPrincipal principal,
             @RequestHeader(value = "X-Community-Id", required = false) Long communityId,
             @RequestParam(value = "poojaSevaId", required = false) Long poojaSevaId) {
-        if (communityId == null && principal != null && principal.getCommunityId() != null) {
-            communityId = principal.getCommunityId();
-        }
-        AppUser user = loggedInUserService.resolve(principal);
-        if (communityId == null && user != null && user.getCommunity() != null) {
-            communityId = user.getCommunity().getId();
-        }
-        return ResponseEntity.ok(service.getRegistrationSummariesByCommunity(communityId, poojaSevaId));
+        AppUser caller = EventTenantSupport.requireUser(loggedInUserService.resolve(principal));
+        Long resolvedCommunityId = EventTenantSupport.resolveCommunityId(caller, communityId);
+        return ResponseEntity.ok(service.getRegistrationSummariesByCommunity(resolvedCommunityId, poojaSevaId));
     }
 
     /**
@@ -178,6 +154,7 @@ public class EventPoojaUserRegistrationController {
      * GET /api/events/pooja-registrations/{id}/participants
      */
     @GetMapping("/{id}/participants")
+    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<List<EventPoojaBookingParticipant>> getParticipants(
             @PathVariable Long id,
             @AuthenticationPrincipal UserPrincipal principal) {
@@ -186,17 +163,13 @@ public class EventPoojaUserRegistrationController {
     }
 
     @GetMapping("/my")
+    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<List<EventPoojaUserRegistration>> getMyRegistrations(
             @AuthenticationPrincipal UserPrincipal principal,
             @RequestHeader(value = "X-Community-Id", required = false) Long communityId) {
-        AppUser user = loggedInUserService.resolve(principal);
-        if (communityId == null && principal != null && principal.getCommunityId() != null) {
-            communityId = principal.getCommunityId();
-        }
-        if (communityId == null && user != null && user.getCommunity() != null) {
-            communityId = user.getCommunity().getId();
-        }
-        return ResponseEntity.ok(service.getMyRegistrations(user, communityId));
+        AppUser user = EventTenantSupport.requireUser(loggedInUserService.resolve(principal));
+        Long resolvedCommunityId = EventTenantSupport.resolveCommunityId(user, communityId);
+        return ResponseEntity.ok(service.getMyRegistrations(user, resolvedCommunityId));
     }
 
     @GetMapping("/{id}")

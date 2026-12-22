@@ -2,6 +2,7 @@ package com.manacommunity.api.events.controller;
 
 import com.manacommunity.api.events.dto.MealRegistrationResponse;
 import com.manacommunity.api.events.entity.EventBookingRegistration;
+import com.manacommunity.api.events.security.EventTenantSupport;
 import com.manacommunity.api.events.service.EventBookingRegistrationService;
 import com.manacommunity.api.events.service.EventMealService;
 import com.manacommunity.common.user.model.AppUser;
@@ -10,6 +11,7 @@ import com.manacommunity.common.user.security.UserPrincipal;
 import com.manacommunity.api.user.service.LoggedInUserService;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
@@ -18,6 +20,7 @@ import java.util.Map;
 
 @RestController
 @RequestMapping("/api/events/registrations")
+@PreAuthorize("isAuthenticated()")
 public class EventBookingRegistrationController {
 
     private final EventBookingRegistrationService service;
@@ -58,12 +61,12 @@ public class EventBookingRegistrationController {
                     .body("Cultural registrations must use POST /api/events/cultural/registrations");
         }
 
-        AppUser caller = loggedInUserService.resolve(principal);
-        boolean isAdmin = caller != null && (
-                caller.hasRole("ADMIN") || caller.hasRole("SUPER_ADMIN") ||
+        AppUser caller = EventTenantSupport.requireUser(loggedInUserService.resolve(principal));
+        Long resolvedCommunityId = EventTenantSupport.resolveCommunityId(caller, communityId);
+        boolean isAdmin = caller.hasRole("ADMIN") || caller.hasRole("SUPER_ADMIN") ||
                 caller.hasRole("COMMUNITY_ADMIN") || caller.hasRole("EVENT_ADMIN") ||
                 caller.hasRole("ROLE_ADMIN") || caller.hasRole("ROLE_SUPER_ADMIN") ||
-                caller.hasRole("ROLE_COMMUNITY_ADMIN") || caller.hasRole("ROLE_EVENT_ADMIN"));
+                caller.hasRole("ROLE_COMMUNITY_ADMIN") || caller.hasRole("ROLE_EVENT_ADMIN");
 
         Long effectiveTargetId = targetUserId;
         if (effectiveTargetId == null && registration.getUser() != null && registration.getUser().getId() != null) {
@@ -71,8 +74,13 @@ public class EventBookingRegistrationController {
         }
 
         AppUser effectiveUser = caller;
-        if (isAdmin && effectiveTargetId != null && caller != null && !effectiveTargetId.equals(caller.getId())) {
-            effectiveUser = userRepository.findById(effectiveTargetId).orElse(caller);
+        if (isAdmin && effectiveTargetId != null && !effectiveTargetId.equals(caller.getId())) {
+            AppUser candidate = userRepository.findById(effectiveTargetId).orElse(caller);
+            Long candidateComm = candidate.getCommunity() != null ? candidate.getCommunity().getId() : null;
+            if (!EventTenantSupport.isSuperAdmin(caller)) {
+                EventTenantSupport.verifySameCommunity(resolvedCommunityId, candidateComm, "TargetUser");
+            }
+            effectiveUser = candidate;
         }
 
         // Meal activities → save exclusively to event_meal_registrations (NOT event_booking_registrations)
@@ -90,7 +98,7 @@ public class EventBookingRegistrationController {
             return ResponseEntity.status(HttpStatus.CREATED).body(result);
         }
 
-        EventBookingRegistration created = service.createRegistration(registration, effectiveUser, communityId, adminOverride && isAdmin);
+        EventBookingRegistration created = service.createRegistration(registration, effectiveUser, resolvedCommunityId, adminOverride && isAdmin);
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 
@@ -141,15 +149,20 @@ public class EventBookingRegistrationController {
             @AuthenticationPrincipal UserPrincipal principal,
             @RequestHeader(value = "X-Community-Id", required = false) Long communityId,
             @RequestParam(value = "status", required = false) String status) {
-        AppUser user = loggedInUserService.resolve(principal);
-        return ResponseEntity.ok(service.getMyRegistrations(user, communityId, status));
+        AppUser user = EventTenantSupport.requireUser(loggedInUserService.resolve(principal));
+        Long resolvedCommunityId = EventTenantSupport.resolveCommunityId(user, communityId);
+        return ResponseEntity.ok(service.getMyRegistrations(user, resolvedCommunityId, status));
     }
 
     @GetMapping
+    @PreAuthorize("hasAnyRole('ADMIN','SUPER_ADMIN','COMMUNITY_ADMIN','EVENT_ADMIN') or hasAnyAuthority('View Events','Manage Event Registration')")
     public ResponseEntity<List<EventBookingRegistration>> getAllRegistrations(
             @RequestHeader(value = "X-Community-Id", required = false) Long communityId,
-            @RequestParam(value = "status", required = false) String status) {
-        return ResponseEntity.ok(service.getRegistrationsByCommunity(communityId, status));
+            @RequestParam(value = "status", required = false) String status,
+            @AuthenticationPrincipal UserPrincipal principal) {
+        AppUser caller = EventTenantSupport.requireUser(loggedInUserService.resolve(principal));
+        Long resolvedCommunityId = EventTenantSupport.resolveCommunityId(caller, communityId);
+        return ResponseEntity.ok(service.getRegistrationsByCommunity(resolvedCommunityId, status));
     }
 
     @GetMapping("/{id}")

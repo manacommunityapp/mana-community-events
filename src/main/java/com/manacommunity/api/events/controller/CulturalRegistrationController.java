@@ -1,6 +1,7 @@
 package com.manacommunity.api.events.controller;
 
 import com.manacommunity.api.events.entity.EventCulturalRegistration;
+import com.manacommunity.api.events.security.EventTenantSupport;
 import com.manacommunity.api.events.service.CulturalRegistrationService;
 import com.manacommunity.common.user.model.AppUser;
 import com.manacommunity.common.user.security.UserPrincipal;
@@ -34,8 +35,9 @@ public class CulturalRegistrationController {
             @AuthenticationPrincipal UserPrincipal principal,
             @RequestHeader(value = "X-Community-Id", required = false) Long communityId,
             @RequestParam(value = "adminOverride", required = false, defaultValue = "false") boolean adminOverride) {
-        AppUser caller = loggedInUserService.resolve(principal);
-        EventCulturalRegistration created = service.createRegistration(request, caller, communityId, adminOverride);
+        AppUser caller = EventTenantSupport.requireUser(loggedInUserService.resolve(principal));
+        Long resolvedCommunityId = EventTenantSupport.resolveCommunityId(caller, communityId);
+        EventCulturalRegistration created = service.createRegistration(request, caller, resolvedCommunityId, adminOverride);
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 
@@ -44,29 +46,43 @@ public class CulturalRegistrationController {
     public ResponseEntity<List<EventCulturalRegistration>> getMyRegistrations(
             @AuthenticationPrincipal UserPrincipal principal,
             @RequestHeader(value = "X-Community-Id", required = false) Long communityId) {
-        AppUser user = loggedInUserService.resolve(principal);
-        return ResponseEntity.ok(service.getMyRegistrations(user, communityId));
+        AppUser user = EventTenantSupport.requireUser(loggedInUserService.resolve(principal));
+        Long resolvedCommunityId = EventTenantSupport.resolveCommunityId(user, communityId);
+        return ResponseEntity.ok(service.getMyRegistrations(user, resolvedCommunityId));
     }
 
     @GetMapping
     @PreAuthorize("hasAnyRole('ADMIN','SUPER_ADMIN','COMMUNITY_ADMIN','EVENT_ADMIN')")
     public ResponseEntity<List<EventCulturalRegistration>> getRegistrationsByCommunity(
-            @RequestHeader(value = "X-Community-Id", required = false) Long communityId) {
-        return ResponseEntity.ok(service.getRegistrationsByCommunity(communityId));
+            @RequestHeader(value = "X-Community-Id", required = false) Long communityId,
+            @AuthenticationPrincipal UserPrincipal principal) {
+        AppUser caller = EventTenantSupport.requireUser(loggedInUserService.resolve(principal));
+        Long resolvedCommunityId = EventTenantSupport.resolveCommunityId(caller, communityId);
+        return ResponseEntity.ok(service.getRegistrationsByCommunity(resolvedCommunityId));
     }
 
     @GetMapping("/event/{culturalEventId}")
     @PreAuthorize("hasAnyRole('ADMIN','SUPER_ADMIN','COMMUNITY_ADMIN','EVENT_ADMIN')")
     public ResponseEntity<List<EventCulturalRegistration>> getRegistrationsByCulturalEvent(
-            @PathVariable Long culturalEventId) {
-        return ResponseEntity.ok(service.getRegistrationsByCulturalEvent(culturalEventId));
+            @PathVariable Long culturalEventId,
+            @AuthenticationPrincipal UserPrincipal principal) {
+        AppUser caller = EventTenantSupport.requireUser(loggedInUserService.resolve(principal));
+        Long callerCommunityId = EventTenantSupport.isSuperAdmin(caller) ? null : EventTenantSupport.resolveCommunityId(caller, null);
+        return ResponseEntity.ok(service.getRegistrationsByCulturalEvent(culturalEventId).stream()
+                .filter(r -> callerCommunityId == null || callerCommunityId.equals(r.getCommunityId()))
+                .toList());
     }
 
     @GetMapping("/main-event/{mainEventId}")
     @PreAuthorize("hasAnyRole('ADMIN','SUPER_ADMIN','COMMUNITY_ADMIN','EVENT_ADMIN')")
     public ResponseEntity<List<EventCulturalRegistration>> getRegistrationsByMainEvent(
-            @PathVariable Long mainEventId) {
-        return ResponseEntity.ok(service.getRegistrationsByMainEvent(mainEventId));
+            @PathVariable Long mainEventId,
+            @AuthenticationPrincipal UserPrincipal principal) {
+        AppUser caller = EventTenantSupport.requireUser(loggedInUserService.resolve(principal));
+        Long callerCommunityId = EventTenantSupport.isSuperAdmin(caller) ? null : EventTenantSupport.resolveCommunityId(caller, null);
+        return ResponseEntity.ok(service.getRegistrationsByMainEvent(mainEventId).stream()
+                .filter(r -> callerCommunityId == null || callerCommunityId.equals(r.getCommunityId()))
+                .toList());
     }
 
     @GetMapping("/{id}")

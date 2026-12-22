@@ -6,6 +6,7 @@ import com.manacommunity.api.events.entity.EventCommunity;
 import com.manacommunity.api.events.entity.EventInvoice;
 import com.manacommunity.api.events.repository.EventCommunityRepository;
 import com.manacommunity.api.events.repository.EventInvoiceRepository;
+import com.manacommunity.api.events.security.EventTenantSupport;
 import com.manacommunity.common.exception.ResourceNotFoundException;
 import com.manacommunity.common.model.Community;
 import com.manacommunity.common.user.model.AppUser;
@@ -28,6 +29,17 @@ public class EventInvoiceService {
 
     @Transactional(readOnly = true)
     public List<EventInvoiceResponse> getByEvent(Long eventId) {
+        return getByEvent(eventId, null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<EventInvoiceResponse> getByEvent(Long eventId, Long callerCommunityId) {
+        if (callerCommunityId != null) {
+            EventCommunity event = eventRepo.findById(eventId)
+                    .orElseThrow(() -> new ResourceNotFoundException("Event", eventId));
+            Long evCommunityId = event.getCommunity() != null ? event.getCommunity().getId() : null;
+            EventTenantSupport.verifySameCommunity(callerCommunityId, evCommunityId, "Event");
+        }
         return invoiceRepo.findByEventIdOrderByCreatedAtDesc(eventId)
                 .stream().map(this::toResponse).toList();
     }
@@ -42,6 +54,10 @@ public class EventInvoiceService {
     public EventInvoiceResponse create(EventInvoiceRequest req, AppUser user, Community community) {
         EventCommunity event = eventRepo.findById(req.getEventId())
                 .orElseThrow(() -> new ResourceNotFoundException("Event", req.getEventId()));
+        if (!EventTenantSupport.isSuperAdmin(user) && community != null) {
+            Long evCommunityId = event.getCommunity() != null ? event.getCommunity().getId() : null;
+            EventTenantSupport.verifySameCommunity(community.getId(), evCommunityId, "Event");
+        }
 
         BigDecimal amount = req.getAmount() != null ? req.getAmount() : BigDecimal.ZERO;
         BigDecimal tax = req.getTaxAmount() != null ? req.getTaxAmount() : BigDecimal.ZERO;
@@ -70,8 +86,15 @@ public class EventInvoiceService {
 
     @Transactional
     public EventInvoiceResponse update(Long id, EventInvoiceRequest req) {
+        return update(id, req, null);
+    }
+
+    @Transactional
+    public EventInvoiceResponse update(Long id, EventInvoiceRequest req, Long callerCommunityId) {
         EventInvoice inv = invoiceRepo.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Invoice", id));
+        Long invCommunityId = inv.getCommunity() != null ? inv.getCommunity().getId() : null;
+        EventTenantSupport.verifySameCommunity(callerCommunityId, invCommunityId, "EventInvoice");
 
         BigDecimal amount = req.getAmount() != null ? req.getAmount() : inv.getAmount();
         BigDecimal tax = req.getTaxAmount() != null ? req.getTaxAmount() : inv.getTaxAmount();
@@ -95,15 +118,31 @@ public class EventInvoiceService {
 
     @Transactional
     public EventInvoiceResponse updateStatus(Long id, String status) {
+        return updateStatus(id, status, null);
+    }
+
+    @Transactional
+    public EventInvoiceResponse updateStatus(Long id, String status, Long callerCommunityId) {
         EventInvoice inv = invoiceRepo.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Invoice", id));
+        Long invCommunityId = inv.getCommunity() != null ? inv.getCommunity().getId() : null;
+        EventTenantSupport.verifySameCommunity(callerCommunityId, invCommunityId, "EventInvoice");
         inv.setStatus(status);
         return toResponse(invoiceRepo.save(inv));
     }
 
     @Transactional
     public void delete(Long id) {
-        invoiceRepo.deleteById(id);
+        delete(id, null);
+    }
+
+    @Transactional
+    public void delete(Long id, Long callerCommunityId) {
+        EventInvoice inv = invoiceRepo.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Invoice", id));
+        Long invCommunityId = inv.getCommunity() != null ? inv.getCommunity().getId() : null;
+        EventTenantSupport.verifySameCommunity(callerCommunityId, invCommunityId, "EventInvoice");
+        invoiceRepo.delete(inv);
     }
 
     private EventInvoiceResponse toResponse(EventInvoice inv) {
