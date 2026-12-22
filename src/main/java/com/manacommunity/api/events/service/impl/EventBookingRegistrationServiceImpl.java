@@ -21,6 +21,7 @@ import com.manacommunity.api.events.repository.EventPoojaUserRegistrationReposit
 import com.manacommunity.api.events.repository.EventTicketCategoryRepository;
 import com.manacommunity.api.events.repository.LunchDinnerRepository;
 import com.manacommunity.api.events.repository.PoojaSevaRepository;
+import com.manacommunity.api.events.security.EventTenantSupport;
 import com.manacommunity.api.events.service.EventBookingRegistrationService;
 import com.manacommunity.api.events.service.PoojaSlotReservationService;
 import com.manacommunity.common.model.Community;
@@ -723,16 +724,19 @@ public class EventBookingRegistrationServiceImpl implements EventBookingRegistra
     @Override
     @Transactional(readOnly = true)
     public EventBookingRegistration getRegistrationById(Long id, AppUser user) {
-        boolean isAdmin = isUserAdmin(user);
+        AppUser caller = EventTenantSupport.requireUser(user);
+        boolean isAdmin = isUserAdmin(caller);
         if (isAdmin) {
-            return repository.findById(id)
+            EventBookingRegistration reg = repository.findById(id)
                     .orElseThrow(() -> new IllegalArgumentException("Registration not found: " + id));
+            if (!EventTenantSupport.isSuperAdmin(caller)) {
+                Long callerCommunityId = EventTenantSupport.resolveCommunityId(caller, null);
+                Long regCommunityId = reg.getCommunity() != null ? reg.getCommunity().getId() : null;
+                EventTenantSupport.verifySameCommunity(callerCommunityId, regCommunityId, "EventBookingRegistration");
+            }
+            return reg;
         }
-        if (user != null && user.getId() != null) {
-            return repository.findByIdAndUserId(id, user.getId())
-                    .orElseThrow(() -> new IllegalArgumentException("Registration not found: " + id));
-        }
-        return repository.findById(id)
+        return repository.findByIdAndUserId(id, caller.getId())
                 .orElseThrow(() -> new IllegalArgumentException("Registration not found: " + id));
     }
 

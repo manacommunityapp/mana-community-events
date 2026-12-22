@@ -6,6 +6,7 @@ import com.manacommunity.api.events.dto.EventRequest;
 import com.manacommunity.api.events.dto.EventResponse;
 import com.manacommunity.api.events.dto.PendingActionItemDto;
 import com.manacommunity.api.events.dto.RegistrationResponse;
+import com.manacommunity.api.events.security.EventTenantSupport;
 import com.manacommunity.api.events.service.EventService;
 import com.manacommunity.common.user.model.AppUser;
 import com.manacommunity.common.user.security.UserPrincipal;
@@ -53,7 +54,7 @@ public class EventController {
     @PreAuthorize("hasAnyAuthority('View Events', 'View Event Dashboard', 'Register Event')")
     public ResponseEntity<List<EventResponse>> getMyEvents(
             @AuthenticationPrincipal UserPrincipal principal) {
-        AppUser user = loggedInUserService.resolve(principal);
+        AppUser user = EventTenantSupport.requireUser(loggedInUserService.resolve(principal));
         return ResponseEntity.ok(eventService.getMyEvents(user.getId()));
     }
 
@@ -62,7 +63,8 @@ public class EventController {
     public ResponseEntity<EventResponse> getById(
             @PathVariable Long id,
             @AuthenticationPrincipal UserPrincipal principal) {
-        AppUser user = loggedInUserService.resolve(principal);
+        AppUser user = EventTenantSupport.requireUser(loggedInUserService.resolve(principal));
+        eventService.verifyEventCommunity(id, user);
         return ResponseEntity.ok(eventService.getById(id, user.getId()));
     }
 
@@ -71,7 +73,7 @@ public class EventController {
     public ResponseEntity<EventResponse> create(
             @Valid @RequestBody EventRequest req,
             @AuthenticationPrincipal UserPrincipal principal) {
-        AppUser user = loggedInUserService.resolve(principal);
+        AppUser user = EventTenantSupport.requireUser(loggedInUserService.resolve(principal));
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(eventService.create(req, user, user.getCommunity()));
     }
@@ -82,8 +84,9 @@ public class EventController {
             @PathVariable Long id,
             @Valid @RequestBody EventRequest req,
             @AuthenticationPrincipal UserPrincipal principal) {
-        AppUser user = loggedInUserService.resolve(principal);
-        return ResponseEntity.ok(eventService.update(id, req, user != null ? user.getId() : null));
+        AppUser user = EventTenantSupport.requireUser(loggedInUserService.resolve(principal));
+        eventService.verifyEventCommunity(id, user);
+        return ResponseEntity.ok(eventService.update(id, req, user.getId()));
     }
 
     @DeleteMapping("/{id}")
@@ -91,7 +94,8 @@ public class EventController {
     public ResponseEntity<Void> delete(
             @PathVariable Long id,
             @AuthenticationPrincipal UserPrincipal principal) {
-        AppUser user = loggedInUserService.resolve(principal);
+        AppUser user = EventTenantSupport.requireUser(loggedInUserService.resolve(principal));
+        eventService.verifyEventCommunity(id, user);
         eventService.delete(id, user);
         return ResponseEntity.noContent().build();
     }
@@ -128,21 +132,30 @@ public class EventController {
     @GetMapping("/{id}/registrations")
     @PreAuthorize("hasAnyAuthority('View Events', 'View Event Registration', 'Manage Event Registration')")
     public ResponseEntity<List<RegistrationResponse>> getEventRegistrations(
-            @PathVariable Long id) {
+            @PathVariable Long id,
+            @AuthenticationPrincipal UserPrincipal principal) {
+        AppUser user = EventTenantSupport.requireUser(loggedInUserService.resolve(principal));
+        eventService.verifyEventCommunity(id, user);
         return ResponseEntity.ok(eventService.getEventRegistrations(id));
     }
 
     @PutMapping("/registrations/{regId}/confirm")
     @PreAuthorize("hasAnyAuthority('Create Event', 'Manage Event Registration')")
     public ResponseEntity<RegistrationResponse> confirmRegistration(
-            @PathVariable Long regId) {
+            @PathVariable Long regId,
+            @AuthenticationPrincipal UserPrincipal principal) {
+        AppUser user = EventTenantSupport.requireUser(loggedInUserService.resolve(principal));
+        eventService.verifyRegistrationCommunity(regId, user);
         return ResponseEntity.ok(eventService.confirmRegistration(regId));
     }
 
     @PutMapping("/registrations/{regId}/reject")
     @PreAuthorize("hasAnyAuthority('Create Event', 'Manage Event Registration')")
     public ResponseEntity<RegistrationResponse> rejectRegistration(
-            @PathVariable Long regId) {
+            @PathVariable Long regId,
+            @AuthenticationPrincipal UserPrincipal principal) {
+        AppUser user = EventTenantSupport.requireUser(loggedInUserService.resolve(principal));
+        eventService.verifyRegistrationCommunity(regId, user);
         return ResponseEntity.ok(eventService.rejectRegistration(regId));
     }
 
@@ -150,7 +163,10 @@ public class EventController {
     @PreAuthorize("hasAnyAuthority('Create Event', 'Manage Event Registration', 'View Events', 'View Event People')")
     public ResponseEntity<RegistrationResponse> toggleCheckIn(
             @PathVariable Long regId,
-            @RequestParam(defaultValue = "true") boolean checkedIn) {
+            @RequestParam(defaultValue = "true") boolean checkedIn,
+            @AuthenticationPrincipal UserPrincipal principal) {
+        AppUser user = EventTenantSupport.requireUser(loggedInUserService.resolve(principal));
+        eventService.verifyRegistrationCommunity(regId, user);
         return ResponseEntity.ok(eventService.toggleCheckIn(regId, checkedIn));
     }
 
@@ -159,7 +175,8 @@ public class EventController {
     public ResponseEntity<EventResponse> register(
             @PathVariable Long id,
             @AuthenticationPrincipal UserPrincipal principal) {
-        AppUser user = loggedInUserService.resolve(principal);
+        AppUser user = EventTenantSupport.requireUser(loggedInUserService.resolve(principal));
+        eventService.verifyEventCommunity(id, user);
         return ResponseEntity.ok(eventService.register(id, user));
     }
 
@@ -168,7 +185,8 @@ public class EventController {
     public ResponseEntity<EventResponse> unregister(
             @PathVariable Long id,
             @AuthenticationPrincipal UserPrincipal principal) {
-        AppUser user = loggedInUserService.resolve(principal);
+        AppUser user = EventTenantSupport.requireUser(loggedInUserService.resolve(principal));
+        eventService.verifyEventCommunity(id, user);
         return ResponseEntity.ok(eventService.unregister(id, user.getId()));
     }
 }

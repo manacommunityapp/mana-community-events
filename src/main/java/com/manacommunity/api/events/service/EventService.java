@@ -6,6 +6,7 @@ import com.manacommunity.api.events.dto.EventRequest;
 import com.manacommunity.api.events.dto.EventResponse;
 import com.manacommunity.api.events.dto.PendingActionItemDto;
 import com.manacommunity.api.events.dto.RegistrationResponse;
+import com.manacommunity.api.events.security.EventTenantSupport;
 import com.manacommunity.api.events.dto.TicketTypeDto;
 import com.manacommunity.api.events.dto.EventContactDto;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -151,6 +152,30 @@ public class EventService {
                 .filter(Objects::nonNull)
                 .map(e -> toResponse(e, userId))
                 .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public void verifyEventCommunity(Long id, AppUser caller) {
+        if (EventTenantSupport.isSuperAdmin(caller) || eventRepo == null) {
+            return;
+        }
+        Long callerCommunityId = EventTenantSupport.resolveCommunityId(caller, null);
+        EventCommunity event = eventRepo.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Event", id));
+        Long eventCommunityId = event.getCommunity() != null ? event.getCommunity().getId() : null;
+        EventTenantSupport.verifySameCommunity(callerCommunityId, eventCommunityId, "Event");
+    }
+
+    @Transactional(readOnly = true)
+    public void verifyRegistrationCommunity(Long registrationId, AppUser caller) {
+        if (EventTenantSupport.isSuperAdmin(caller) || bookingRegRepo == null) {
+            return;
+        }
+        Long callerCommunityId = EventTenantSupport.resolveCommunityId(caller, null);
+        EventBookingRegistration reg = bookingRegRepo.findById(registrationId)
+                .orElseThrow(() -> new ResourceNotFoundException("Registration", registrationId));
+        Long regCommunityId = reg.getCommunity() != null ? reg.getCommunity().getId() : null;
+        EventTenantSupport.verifySameCommunity(callerCommunityId, regCommunityId, "Registration");
     }
 
     @Transactional(readOnly = true)

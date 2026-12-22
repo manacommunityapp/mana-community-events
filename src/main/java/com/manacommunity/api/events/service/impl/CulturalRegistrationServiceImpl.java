@@ -7,6 +7,7 @@ import com.manacommunity.api.events.enums.RegistrationSource;
 import com.manacommunity.api.events.repository.CulturalEventRepository;
 import com.manacommunity.api.events.repository.CulturalRegistrationRepository;
 import com.manacommunity.api.events.repository.EventCommunityRepository;
+import com.manacommunity.api.events.security.EventTenantSupport;
 import com.manacommunity.api.events.service.CulturalRegistrationService;
 import com.manacommunity.api.exception.AlreadyRegisteredException;
 import com.manacommunity.api.exception.EventFullException;
@@ -90,9 +91,9 @@ public class CulturalRegistrationServiceImpl implements CulturalRegistrationServ
 
         boolean isAdmin = isUserAdmin(caller) || adminOverride;
 
-        // Resolve effective user
+        // Resolve effective user (non-admins may only register themselves)
         Long effectiveUserId = caller != null ? caller.getId() : null;
-        if (request.getUserId() != null) {
+        if (isAdmin && request.getUserId() != null) {
             effectiveUserId = request.getUserId();
         }
 
@@ -114,16 +115,10 @@ public class CulturalRegistrationServiceImpl implements CulturalRegistrationServ
             }
         }
 
-        // Resolve communityId
-        Long resolvedCommunityId = request.getCommunityId();
-        if (resolvedCommunityId == null) {
-            if (communityId != null) {
-                resolvedCommunityId = communityId;
-            } else if (caller != null && caller.getCommunity() != null) {
-                resolvedCommunityId = caller.getCommunity().getId();
-            } else {
-                resolvedCommunityId = event.getCommunityId();
-            }
+        // Enforce caller community scope on cultural registration
+        Long resolvedCommunityId = EventTenantSupport.resolveCommunityId(caller, communityId);
+        if (event.getCommunityId() != null && !EventTenantSupport.isSuperAdmin(caller)) {
+            EventTenantSupport.verifySameCommunity(resolvedCommunityId, event.getCommunityId(), "EventCulturalEvent");
         }
 
         // Build registration
@@ -188,9 +183,7 @@ public class CulturalRegistrationServiceImpl implements CulturalRegistrationServ
     public EventCulturalRegistration getById(Long id, AppUser caller) {
         EventCulturalRegistration reg = repository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("EventCulturalRegistration", id));
-        if (!isUserAdmin(caller) && (caller == null || !caller.getId().equals(reg.getUserId()))) {
-            throw new UnauthorizedActionException("You do not have permission to view this registration.");
-        }
+        verifyRegistrationAccess(reg, caller);
         return reg;
     }
 
@@ -199,9 +192,7 @@ public class CulturalRegistrationServiceImpl implements CulturalRegistrationServ
     public void cancelRegistration(Long id, String reason, AppUser caller) {
         EventCulturalRegistration reg = repository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("EventCulturalRegistration", id));
-        if (!isUserAdmin(caller) && (caller == null || !caller.getId().equals(reg.getUserId()))) {
-            throw new UnauthorizedActionException("You do not have permission to cancel this registration.");
-        }
+        verifyRegistrationAccess(reg, caller);
         reg.setStatus("CANCELLED");
         reg.setCancellationReason(reason);
         reg.setCancelledAt(LocalDateTime.now());
@@ -216,6 +207,7 @@ public class CulturalRegistrationServiceImpl implements CulturalRegistrationServ
         if (!isUserAdmin(caller)) {
             throw new UnauthorizedActionException("Only admins can permanently delete registrations.");
         }
+        verifyAdminCommunity(reg, caller);
         repository.delete(reg);
     }
 
@@ -227,12 +219,34 @@ public class CulturalRegistrationServiceImpl implements CulturalRegistrationServ
         if (!isUserAdmin(caller)) {
             throw new UnauthorizedActionException("Only admins can check in registrations.");
         }
+        verifyAdminCommunity(reg, caller);
         if ("CANCELLED".equalsIgnoreCase(reg.getStatus())) {
             throw new InvalidInputException("Cannot check in a cancelled registration.");
         }
         reg.setCheckedIn(true);
         reg.setCheckedInAt(LocalDateTime.now());
         return repository.save(reg);
+    }
+
+    private void verifyRegistrationAccess(EventCulturalRegistration reg, AppUser caller) {
+        if (caller == null) {
+            throw new UnauthorizedActionException("Authentication required.");
+        }
+        if (isUserAdmin(caller)) {
+            verifyAdminCommunity(reg, caller);
+            return;
+        }
+        if (!caller.getId().equals(reg.getUserId())) {
+            throw new UnauthorizedActionException("You do not have permission to access this registration.");
+        }
+    }
+
+    private void verifyAdminCommunity(EventCulturalRegistration reg, AppUser caller) {
+        if (caller == null || EventTenantSupport.isSuperAdmin(caller)) {
+            return;
+        }
+        Long callerCommunityId = caller.getCommunity() != null ? caller.getCommunity().getId() : null;
+        EventTenantSupport.verifySameCommunity(callerCommunityId, reg.getCommunityId(), "EventCulturalRegistration");
     }
 
     private boolean isUserAdmin(AppUser user) {
