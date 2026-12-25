@@ -187,6 +187,7 @@ D:\Application\applications\mana community\new code base\service\mana-community-
 D:\Application\applications\mana community\new code base\service\mana-community-events\src\main\java\com\manacommunity\api\events\repository\PoojaSevaRepository.java
 D:\Application\applications\mana community\new code base\service\mana-community-events\src\main\java\com\manacommunity\api\events\repository\PoojaTypeRepository.java
 D:\Application\applications\mana community\new code base\service\mana-community-events\src\main\java\com\manacommunity\api\events\repository\TicketCategoryMasterRepository.java
+D:\Application\applications\mana community\new code base\service\mana-community-events\src\main\java\com\manacommunity\api\events\security\EventTenantSupport.java
 D:\Application\applications\mana community\new code base\service\mana-community-events\src\main\java\com\manacommunity\api\events\service\ActivityRegistrationService.java
 D:\Application\applications\mana community\new code base\service\mana-community-events\src\main\java\com\manacommunity\api\events\service\CompetitionAgeGroupService.java
 D:\Application\applications\mana community\new code base\service\mana-community-events\src\main\java\com\manacommunity\api\events\service\CompetitionCategoryService.java

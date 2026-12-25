@@ -7,17 +7,21 @@ import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 
 @SpringBootApplication(scanBasePackages = {
         "com.manacommunity.api",
-        "com.manacommunity.common.security"
+        "com.manacommunity.common.security",
+        "com.manacommunity.common.outbox",
+        "com.manacommunity.common.notification"
 })
 @EntityScan(basePackages = {
         "com.manacommunity.api",
         "com.manacommunity.common.model",
-        "com.manacommunity.common.user.model"
+        "com.manacommunity.common.user.model",
+        "com.manacommunity.common.outbox"
 })
 @EnableJpaRepositories(basePackages = {
         "com.manacommunity.api",
         "com.manacommunity.common.repository",
-        "com.manacommunity.common.user.repository"
+        "com.manacommunity.common.user.repository",
+        "com.manacommunity.common.outbox"
 })
 public class EventsApplication {
 
