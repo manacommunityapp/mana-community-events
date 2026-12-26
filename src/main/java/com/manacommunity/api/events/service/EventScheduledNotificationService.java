@@ -6,8 +6,8 @@ import com.manacommunity.api.events.dto.ScheduledNotificationResponse;
 import com.manacommunity.api.events.entity.EventCommunity;
 import com.manacommunity.api.events.entity.EventScheduledNotification;
 import com.manacommunity.api.events.repository.EventCommunityRepository;
-import com.manacommunity.api.events.repository.EventBookingRegistrationRepository;
 import com.manacommunity.api.events.repository.EventScheduledNotificationRepository;
+import com.manacommunity.common.exception.InvalidInputException;
 import com.manacommunity.common.exception.ResourceNotFoundException;
 import com.manacommunity.common.user.model.AppUser;
 import lombok.RequiredArgsConstructor;
@@ -18,52 +18,70 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.DateTimeException;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.TemporalAccessor;
 import java.util.*;
+import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
+/**
+ * Keeps the list of event notifications. This service sends nothing itself: EventNotificationDispatcher in
+ * mana-community-service picks up due rows from the shared event_scheduled_notification table, and only it marks
+ * them sent or failed.
+ */
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class EventScheduledNotificationService {
 
+    /** Organisers pick India wall-clock times, whatever timezone the server runs in. */
+    private static final ZoneId IST = ZoneId.of("Asia/Kolkata");
+
+    static final String SCHEDULED = "scheduled";
+    static final String SENT = "sent";
+    static final String PAUSED = "paused";
+    static final String FAILED = "failed";
+    static final String CANCELLED = "cancelled";
+
+    private static final List<String> CHANNELS = List.of("email", "sms", "whatsapp", "push", "inApp");
+
+    /** How far back a chosen time may be before it is a mistake rather than a slow click. */
+    private static final int PAST_TOLERANCE_MINUTES = 5;
+
     private final EventScheduledNotificationRepository notificationRepo;
     private final EventCommunityRepository eventRepo;
-    private final EventBookingRegistrationRepository bookingRepo;
+    private final EventNotificationRecipients recipients;
 
+    /** Saves the notification for mana-community-service to send, within a minute when it is due now. */
     @Transactional
     public ScheduledNotificationResponse schedule(Long eventId, ScheduleNotificationRequest req, AppUser user) {
-        EventCommunity event = eventRepo.findById(eventId)
-                .orElseThrow(() -> new ResourceNotFoundException("Event", eventId));
-
-        LocalDateTime schedTime = parseDateTime(req.getScheduledAt());
-        if (req.isSendNow() || schedTime == null || schedTime.isBefore(LocalDateTime.now().plusMinutes(1))) {
-            schedTime = LocalDateTime.now();
-        }
-
-        int recipientsCount = calculateRecipients(eventId, req);
-
-        String channelsStr = req.getChannels() != null ? String.join(",", req.getChannels()) : "email";
+        EventCommunity event = requireManagedEvent(eventId, user);
+        LocalDateTime now = LocalDateTime.now(IST);
+        LocalDateTime schedTime = req.isSendNow() ? now : requireTime(req.getScheduledAt(), now);
 
         EventScheduledNotification notif = EventScheduledNotification.builder()
                 .event(event)
                 .type(req.getType() != null ? req.getType().toLowerCase() : "reminder")
-                .channels(channelsStr)
+                .channels(req.getChannels() != null ? channelNames(req.getChannels()) : "email")
                 .sendNow(req.isSendNow())
                 .scheduledAt(schedTime)
                 .repeatMode(req.getRepeat() != null ? req.getRepeat().toLowerCase() : "none")
                 .customRepeatDays(req.getCustomRepeatDays())
                 .sendToAll(req.isSendToAll())
+                .recipientIdsJson(req.isSendToAll() ? null : idsAsJson(req.getRecipientIds()))
                 .customMessage(req.getCustomMessage())
-                .status(req.isSendNow() ? "sent" : "scheduled")
-                .recipientsCount(recipientsCount)
-                .sentAt(req.isSendNow() ? LocalDateTime.now() : null)
+                .status(SCHEDULED)
+                .recipientsCount(countRecipients(event, req.isSendToAll(), req.getRecipientIds()))
                 .community(event.getCommunity())
                 .createdBy(user)
                 .build();
 
         EventScheduledNotification saved = notificationRepo.save(notif);
-        log.info("Scheduled notification created: id={}, eventId={}, status={}", saved.getId(), eventId, saved.getStatus());
+        log.info("Scheduled notification created: id={}, eventId={}, at={}", saved.getId(), eventId, schedTime);
         return toResponse(saved);
     }
 
@@ -88,58 +106,113 @@ public class EventScheduledNotificationService {
     }
 
     @Transactional
-    public ScheduledNotificationResponse update(Long eventId, Long notificationId, ScheduleNotificationRequest req) {
-        EventScheduledNotification notif = notificationRepo.findById(notificationId)
-                .filter(n -> n.getEvent().getId().equals(eventId))
-                .orElseThrow(() -> new ResourceNotFoundException("Scheduled Notification", notificationId));
+    public ScheduledNotificationResponse update(Long eventId, Long notificationId, ScheduleNotificationRequest req,
+                                                AppUser user) {
+        EventScheduledNotification notif = requireManaged(eventId, notificationId, user);
+        requireStatus(notif, "edited", SCHEDULED, PAUSED);
 
         if (req.getType() != null) notif.setType(req.getType().toLowerCase());
-        if (req.getChannels() != null) notif.setChannels(String.join(",", req.getChannels()));
-        if (req.getScheduledAt() != null) notif.setScheduledAt(parseDateTime(req.getScheduledAt()));
+        if (req.getChannels() != null) notif.setChannels(channelNames(req.getChannels()));
+        if (req.getScheduledAt() != null) {
+            notif.setScheduledAt(requireTime(req.getScheduledAt(), LocalDateTime.now(IST)));
+        }
         if (req.getRepeat() != null) notif.setRepeatMode(req.getRepeat().toLowerCase());
         if (req.getCustomRepeatDays() != null) notif.setCustomRepeatDays(req.getCustomRepeatDays());
         if (req.getCustomMessage() != null) notif.setCustomMessage(req.getCustomMessage());
+        List<Long> ids = req.getRecipientIds() != null ? req.getRecipientIds() : parseIds(notif.getRecipientIdsJson());
         notif.setSendToAll(req.isSendToAll());
-        notif.setRecipientsCount(calculateRecipients(eventId, req));
+        notif.setRecipientIdsJson(req.isSendToAll() ? null : idsAsJson(ids));
+        notif.setRecipientsCount(countRecipients(notif.getEvent(), req.isSendToAll(), ids));
 
         return toResponse(notificationRepo.save(notif));
     }
 
     @Transactional
-    public ScheduledNotificationResponse pause(Long eventId, Long notificationId) {
-        EventScheduledNotification notif = notificationRepo.findById(notificationId)
-                .filter(n -> n.getEvent().getId().equals(eventId))
-                .orElseThrow(() -> new ResourceNotFoundException("Scheduled Notification", notificationId));
-        notif.setStatus("paused");
+    public ScheduledNotificationResponse pause(Long eventId, Long notificationId, AppUser user) {
+        return move(requireManaged(eventId, notificationId, user), PAUSED, SCHEDULED);
+    }
+
+    @Transactional
+    public ScheduledNotificationResponse resume(Long eventId, Long notificationId, AppUser user) {
+        EventScheduledNotification notif = requireManaged(eventId, notificationId, user);
+        if (!canResume(notif)) {
+            throw new InvalidInputException("The scheduled time has passed. Choose a new time first.");
+        }
+        return move(notif, SCHEDULED, PAUSED);
+    }
+
+    /** Sends it again. Like a new one, it counts as sent only once it has been sent. */
+    @Transactional
+    public ScheduledNotificationResponse resend(Long eventId, Long notificationId, AppUser user) {
+        EventScheduledNotification notif = requireManaged(eventId, notificationId, user);
+        requireStatus(notif, "resent", SENT, FAILED);
+        notif.setScheduledAt(LocalDateTime.now(IST));
+        notif.setStatus(SCHEDULED);
         return toResponse(notificationRepo.save(notif));
     }
 
     @Transactional
-    public ScheduledNotificationResponse resume(Long eventId, Long notificationId) {
-        EventScheduledNotification notif = notificationRepo.findById(notificationId)
-                .filter(n -> n.getEvent().getId().equals(eventId))
-                .orElseThrow(() -> new ResourceNotFoundException("Scheduled Notification", notificationId));
-        notif.setStatus("scheduled");
-        return toResponse(notificationRepo.save(notif));
+    public void cancel(Long eventId, Long notificationId, AppUser user) {
+        move(requireManaged(eventId, notificationId, user), CANCELLED, SCHEDULED, PAUSED);
     }
 
     @Transactional
-    public ScheduledNotificationResponse resend(Long eventId, Long notificationId) {
-        EventScheduledNotification notif = notificationRepo.findById(notificationId)
-                .filter(n -> n.getEvent().getId().equals(eventId))
-                .orElseThrow(() -> new ResourceNotFoundException("Scheduled Notification", notificationId));
-        notif.setStatus("sent");
-        notif.setSentAt(LocalDateTime.now());
-        return toResponse(notificationRepo.save(notif));
+    public int pauseAll(Long eventId, AppUser user) {
+        return moveAll(eventId, user, n -> true, PAUSED, SCHEDULED);
     }
 
     @Transactional
-    public void cancel(Long eventId, Long notificationId) {
-        EventScheduledNotification notif = notificationRepo.findById(notificationId)
+    public int resumeAll(Long eventId, AppUser user) {
+        return moveAll(eventId, user, EventScheduledNotificationService::canResume, SCHEDULED, PAUSED);
+    }
+
+    @Transactional
+    public int cancelAll(Long eventId, AppUser user) {
+        return moveAll(eventId, user, n -> true, CANCELLED, SCHEDULED, PAUSED);
+    }
+
+    /** The event, if the user may send to its attendees: their own society's, or any for a super admin. */
+    private EventCommunity requireManagedEvent(Long eventId, AppUser user) {
+        Optional<EventCommunity> event = user.hasRole("SUPER_ADMIN") ? eventRepo.findById(eventId)
+                : user.getCommunity() == null ? Optional.empty()
+                : eventRepo.findByIdAndCommunity_Id(eventId, user.getCommunity().getId());
+        return event.orElseThrow(() -> new ResourceNotFoundException("Event", eventId));
+    }
+
+    private EventScheduledNotification requireManaged(Long eventId, Long notificationId, AppUser user) {
+        requireManagedEvent(eventId, user);
+        return notificationRepo.findById(notificationId)
                 .filter(n -> n.getEvent().getId().equals(eventId))
                 .orElseThrow(() -> new ResourceNotFoundException("Scheduled Notification", notificationId));
-        notif.setStatus("cancelled");
-        notificationRepo.save(notif);
+    }
+
+    private static void requireStatus(EventScheduledNotification notif, String action, String... allowed) {
+        if (!List.of(allowed).contains(notif.getStatus())) {
+            throw new IllegalStateException("A " + notif.getStatus() + " notification cannot be " + action + ".");
+        }
+    }
+
+    private ScheduledNotificationResponse move(EventScheduledNotification notif, String to, String... from) {
+        // Decided in the database, because mana-community-service may be claiming the same row.
+        if (notificationRepo.transition(notif.getId(), List.of(from), to, LocalDateTime.now()) == 0) {
+            throw new IllegalStateException("This notification is " + notif.getStatus() + " and cannot be " + to + ".");
+        }
+        return toResponse(notificationRepo.findWithEvent(notif.getId()).orElseThrow());
+    }
+
+    private int moveAll(Long eventId, AppUser user, Predicate<EventScheduledNotification> which, String to,
+                        String... from) {
+        requireManagedEvent(eventId, user);
+        return notificationRepo.findAllByEventId(eventId).stream()
+                .filter(which)
+                .mapToInt(n -> notificationRepo.transition(n.getId(), List.of(from), to, LocalDateTime.now()))
+                .sum();
+    }
+
+    private static boolean canResume(EventScheduledNotification n) {
+        boolean once = n.getRepeatMode() == null || "none".equalsIgnoreCase(n.getRepeatMode());
+        return !once || (n.getScheduledAt() != null
+                && n.getScheduledAt().isAfter(LocalDateTime.now(IST)));
     }
 
     @Transactional(readOnly = true)
@@ -184,29 +257,56 @@ public class EventScheduledNotificationService {
                 .build();
     }
 
-    private int calculateRecipients(Long eventId, ScheduleNotificationRequest req) {
-        if (!req.isSendToAll() && req.getRecipientIds() != null && !req.getRecipientIds().isEmpty()) {
-            return req.getRecipientIds().size();
+    private int countRecipients(EventCommunity event, boolean sendToAll, List<Long> ids) {
+        Long communityId = event.getCommunity() != null ? event.getCommunity().getId() : null;
+        int count = recipients.resolve(event.getId(), communityId, sendToAll, ids).size();
+        if (!sendToAll && count == 0) {
+            throw new InvalidInputException("Choose who to notify, or send to all registered attendees.");
         }
+        return count;
+    }
+
+    /** Never falls back to "now": a time we cannot use must not turn into a message to every attendee. */
+    private static LocalDateTime requireTime(String value, LocalDateTime now) {
+        LocalDateTime time = parseDateTime(value);
+        if (time == null) {
+            throw new InvalidInputException("Choose a valid date and time.");
+        }
+        if (time.isBefore(now.minusMinutes(PAST_TOLERANCE_MINUTES))) {
+            throw new InvalidInputException("That time has already passed.");
+        }
+        return time;
+    }
+
+    private static LocalDateTime parseDateTime(String dt) {
+        if (dt == null || dt.isBlank()) return null;
         try {
-            long count = bookingRepo.countByMainEventIdAndStatusNot(eventId, "CANCELLED");
-            return count > 0 ? (int) count : 120;
-        } catch (Exception e) {
-            return 120;
+            // Also accepts "2026-08-01T10:00" and, converted to India time, "2026-08-01T04:30:00Z".
+            TemporalAccessor parsed = DateTimeFormatter.ISO_DATE_TIME
+                    .parseBest(dt.trim(), ZonedDateTime::from, LocalDateTime::from);
+            return parsed instanceof ZonedDateTime zoned
+                    ? zoned.withZoneSameInstant(IST).toLocalDateTime()
+                    : (LocalDateTime) parsed;
+        } catch (DateTimeException e) {
+            return null;
         }
     }
 
-    private LocalDateTime parseDateTime(String dt) {
-        if (dt == null || dt.isBlank()) return null;
-        try {
-            return LocalDateTime.parse(dt, DateTimeFormatter.ISO_DATE_TIME);
-        } catch (Exception ignored) {
-            try {
-                return LocalDateTime.parse(dt, DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm"));
-            } catch (Exception e) {
-                return null;
-            }
+    private static String channelNames(List<String> channels) {
+        if (channels.isEmpty() || !CHANNELS.containsAll(channels)) {
+            throw new InvalidInputException("Choose from email, sms, whatsapp, push and inApp.");
         }
+        return channels.stream().distinct().collect(Collectors.joining(","));
+    }
+
+    private static String idsAsJson(List<Long> ids) {
+        return ids == null || ids.isEmpty() ? null : ids.stream().filter(Objects::nonNull).distinct().toList().toString();
+    }
+
+    /** Reads back {@link #idsAsJson}. */
+    static List<Long> parseIds(String json) {
+        if (json == null) return List.of();
+        return Arrays.stream(json.split("\\D+")).filter(id -> !id.isEmpty()).map(Long::valueOf).toList();
     }
 
     private ScheduledNotificationResponse toResponse(EventScheduledNotification n) {
