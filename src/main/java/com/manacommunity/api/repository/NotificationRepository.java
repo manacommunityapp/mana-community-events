@@ -35,7 +35,7 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
             n.read,
             n.createdAt
         )
-        FROM Notification n
+        FROM EventNotification n
         WHERE n.user.id = :userId AND n.dismissed = false
         ORDER BY n.createdAt DESC
     """)
@@ -47,36 +47,36 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
 
     long countByCommunityIdAndReadTrue(Long communityId);
 
-    @Query("SELECT n.type, COUNT(n) FROM Notification n WHERE n.community.id = :cid GROUP BY n.type ORDER BY COUNT(n) DESC")
+    @Query("SELECT n.type, COUNT(n) FROM EventNotification n WHERE n.community.id = :cid GROUP BY n.type ORDER BY COUNT(n) DESC")
     List<Object[]> countByCommunityGroupByType(@Param("cid") Long communityId);
 
-    @Query("SELECT n.category, COUNT(n) FROM Notification n WHERE n.community.id = :cid GROUP BY n.category ORDER BY COUNT(n) DESC")
+    @Query("SELECT n.category, COUNT(n) FROM EventNotification n WHERE n.community.id = :cid GROUP BY n.category ORDER BY COUNT(n) DESC")
     List<Object[]> countByCommunityGroupByCategory(@Param("cid") Long communityId);
 
-    @Query("SELECT n.category, COUNT(n), SUM(CASE WHEN n.read = true THEN 1 ELSE 0 END) FROM Notification n WHERE n.community.id = :cid GROUP BY n.category")
+    @Query("SELECT n.category, COUNT(n), SUM(CASE WHEN n.read = true THEN 1 ELSE 0 END) FROM EventNotification n WHERE n.community.id = :cid GROUP BY n.category")
     List<Object[]> readRateByCommunityGroupByCategory(@Param("cid") Long communityId);
 
-    @Query("SELECT CAST(n.createdAt AS date), COUNT(n) FROM Notification n WHERE n.community.id = :cid AND n.createdAt >= :since GROUP BY CAST(n.createdAt AS date) ORDER BY CAST(n.createdAt AS date)")
+    @Query("SELECT CAST(n.createdAt AS date), COUNT(n) FROM EventNotification n WHERE n.community.id = :cid AND n.createdAt >= :since GROUP BY CAST(n.createdAt AS date) ORDER BY CAST(n.createdAt AS date)")
     List<Object[]> dailyCountByCommunity(@Param("cid") Long communityId, @Param("since") LocalDateTime since);
 
-    @Query("SELECT n.priority, COUNT(n) FROM Notification n WHERE n.community.id = :cid GROUP BY n.priority")
+    @Query("SELECT n.priority, COUNT(n) FROM EventNotification n WHERE n.community.id = :cid GROUP BY n.priority")
     List<Object[]> countByCommunityGroupByPriority(@Param("cid") Long communityId);
 
     // Global analytics (super-admin)
 
-    @Query("SELECT n.type, COUNT(n) FROM Notification n GROUP BY n.type ORDER BY COUNT(n) DESC")
+    @Query("SELECT n.type, COUNT(n) FROM EventNotification n GROUP BY n.type ORDER BY COUNT(n) DESC")
     List<Object[]> countGroupByType();
 
-    @Query("SELECT n.category, COUNT(n) FROM Notification n GROUP BY n.category ORDER BY COUNT(n) DESC")
+    @Query("SELECT n.category, COUNT(n) FROM EventNotification n GROUP BY n.category ORDER BY COUNT(n) DESC")
     List<Object[]> countGroupByCategory();
 
-    @Query("SELECT n.category, COUNT(n), SUM(CASE WHEN n.read = true THEN 1 ELSE 0 END) FROM Notification n GROUP BY n.category")
+    @Query("SELECT n.category, COUNT(n), SUM(CASE WHEN n.read = true THEN 1 ELSE 0 END) FROM EventNotification n GROUP BY n.category")
     List<Object[]> readRateGroupByCategory();
 
-    @Query("SELECT CAST(n.createdAt AS date), COUNT(n) FROM Notification n WHERE n.createdAt >= :since GROUP BY CAST(n.createdAt AS date) ORDER BY CAST(n.createdAt AS date)")
+    @Query("SELECT CAST(n.createdAt AS date), COUNT(n) FROM EventNotification n WHERE n.createdAt >= :since GROUP BY CAST(n.createdAt AS date) ORDER BY CAST(n.createdAt AS date)")
     List<Object[]> dailyCount(@Param("since") LocalDateTime since);
 
-    @Query("SELECT n.priority, COUNT(n) FROM Notification n GROUP BY n.priority")
+    @Query("SELECT n.priority, COUNT(n) FROM EventNotification n GROUP BY n.priority")
     List<Object[]> countGroupByPriority();
 
     long countByReadTrue();
@@ -89,26 +89,26 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
 
     /** Mark specific notification IDs as read for a user. */
     @Modifying(clearAutomatically = true)
-    @Query("UPDATE Notification n SET n.read = true, n.readAt = :now WHERE n.user.id = :userId AND n.id IN :ids")
+    @Query("UPDATE EventNotification n SET n.read = true, n.readAt = :now WHERE n.user.id = :userId AND n.id IN :ids")
     int markAsRead(@Param("userId") Long userId, @Param("ids") List<Long> ids, @Param("now") LocalDateTime now);
 
     /** Mark ALL unread notifications as read for a user. */
     @Modifying(clearAutomatically = true)
-    @Query("UPDATE Notification n SET n.read = true, n.readAt = :now WHERE n.user.id = :userId AND n.read = false")
+    @Query("UPDATE EventNotification n SET n.read = true, n.readAt = :now WHERE n.user.id = :userId AND n.read = false")
     int markAllAsRead(@Param("userId") Long userId, @Param("now") LocalDateTime now);
 
     /** Dismiss a single notification. */
     @Modifying(clearAutomatically = true)
-    @Query("UPDATE Notification n SET n.dismissed = true WHERE n.user.id = :userId AND n.id = :id")
+    @Query("UPDATE EventNotification n SET n.dismissed = true WHERE n.user.id = :userId AND n.id = :id")
     int dismiss(@Param("userId") Long userId, @Param("id") Long id);
 
     /** Dismiss all notifications for a user. */
     @Modifying(clearAutomatically = true)
-    @Query("UPDATE Notification n SET n.dismissed = true WHERE n.user.id = :userId")
+    @Query("UPDATE EventNotification n SET n.dismissed = true WHERE n.user.id = :userId")
     int dismissAll(@Param("userId") Long userId);
 
     /** Cleanup: auto-dismiss expired notifications. */
     @Modifying(clearAutomatically = true)
-    @Query("UPDATE Notification n SET n.dismissed = true WHERE n.expiresAt IS NOT NULL AND n.expiresAt < :now AND n.dismissed = false")
+    @Query("UPDATE EventNotification n SET n.dismissed = true WHERE n.expiresAt IS NOT NULL AND n.expiresAt < :now AND n.dismissed = false")
     int dismissExpired(@Param("now") LocalDateTime now);
 }

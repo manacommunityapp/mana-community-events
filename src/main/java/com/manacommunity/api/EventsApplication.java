@@ -11,12 +11,21 @@ import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
         "com.manacommunity.common.outbox",
         "com.manacommunity.common.notification"
 })
-@EntityScan(basePackages = {
-        "com.manacommunity.api",
-        "com.manacommunity.common.model",
-        "com.manacommunity.common.user.model",
-        "com.manacommunity.common.outbox"
-})
+@EntityScan(
+        basePackages = {
+                "com.manacommunity.api",
+                "com.manacommunity.common.user.model",
+                "com.manacommunity.common.outbox"
+        },
+        basePackageClasses = {
+                com.manacommunity.common.model.AuditLog.class,
+                com.manacommunity.common.model.Community.class,
+                com.manacommunity.common.model.CommunityModule.class,
+                com.manacommunity.common.model.Contact.class,
+                com.manacommunity.common.model.Role.class,
+                com.manacommunity.common.model.RolePermission.class
+        }
+)
 @EnableJpaRepositories(basePackages = {
         "com.manacommunity.api",
         "com.manacommunity.common.repository",

@@ -11,7 +11,7 @@ import java.time.LocalDateTime;
  * User-facing notification inbox entry. Each row represents a single
  * notification delivered to a specific user. Supports read/dismiss lifecycle.
  */
-@Entity
+@Entity(name = "EventNotification")
 @Table(name = "notification", indexes = {
     @Index(name = "idx_notif_user_read",    columnList = "user_id, is_read"),
     @Index(name = "idx_notif_user_created", columnList = "user_id, created_at"),
